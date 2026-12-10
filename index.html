@@ -585,7 +585,7 @@ window.addEventListener('error',function(ev){ try{ var el=document.getElementByI
 const DOW=['Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo'];
 const DOWS=['Lun','Mar','Mié','Jue','Vie','Sáb','Dom'];
 const MESES=['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
-const APP_VERSION='2026-09-22';
+const APP_VERSION='2026-12-10';
 const clon=o=>JSON.parse(JSON.stringify(o));
 const pad=n=>String(n).padStart(2,'0');
 const iso=d=>`${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
@@ -631,23 +631,25 @@ let db=null, downloads=null, assets=null;
 let mode='local';          // 'db' (artifact de claude.ai) | 'sb' (Supabase) | 'local' (solo este dispositivo)
 let adminPin=null, adminNombre='';   // PIN y nombre del dueño que entró (solo en memoria)
 let kioskMeta={};          // longitudes de PIN en modo Supabase
-// Supabase: opcional, pegar acá la URL del proyecto y la clave "anon" para no tener que cargarlas en cada dispositivo
-const SUPABASE_URL='https://xhtsgotuffrqxpzchwjq.supabase.co';
-const SUPABASE_KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InhodHNnb3R1ZmZycXhwemNod2pxIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODkzMTQxNTcsImV4cCI6MjEwNDg5MDE1N30.SoDSBqxze3sjcbZIO7uPPFRbTZU--3mLUc3jsAPyPYE';
+// Supabase de Terry's Administración (desde dic. 2026 Horarios vive ahí: funciones hr_*, schema.sql parte 36 del admin).
+// Esta página es solo la pantalla de fichaje; todo lo demás se hace en admin.terrysburgers.com → Personal.
+const SUPABASE_URL='https://cgkpklimplpedgxbgzvu.supabase.co';
+const SUPABASE_KEY='sb_publishable_yG1hrdoynoxBBYh9LX7QpA_we_bb_qC';
+const ADMIN_URL='https://admin.terrysburgers.com/?personal';
 function sbCfg(){ if(SUPABASE_URL&&SUPABASE_KEY) return {url:SUPABASE_URL,key:SUPABASE_KEY,fija:true}; try{ const j=JSON.parse(localStorage.getItem('terrys-sb')||'null'); return j&&j.url&&j.key?j:null; }catch(e){ return null; } }
 const sbUrl=()=>{ const c=sbCfg(); return c?c.url:''; };
-const SB_FN={editFichaje:'edit_fichaje',log:'get_log',autoClose:'auto_close',ping:'ping',kiosk:'kiosk_data',pin:'check_pin',pinAdmin:'check_admin',load:'load_all',saveConfig:'save_config',setTurno:'set_turno',setTurnos:'set_turnos',setAjuste:'set_ajuste',fichar:'fichar',foto:'get_foto',authDevice:'authorize_device',devices:'list_devices',revokeDevice:'revoke_device'};
+const SB_FN={autoClose:'hr_auto_close',ping:'hr_ping',kiosk:'hr_kiosk_data',pin:'hr_check_pin',fichar:'hr_fichar',pedirDisp:'hr_pedir_dispositivo'};
 const devToken=()=>{ try{ return localStorage.getItem('terrys-device')||''; }catch(e){ return ''; } };
 async function sbCall(cfg,action,data){
   const r=await fetch(`${cfg.url.replace(/\/+$/,'')}/rest/v1/rpc/${SB_FN[action]}`,{method:'POST',headers:{'Content-Type':'application/json','apikey':cfg.key,'Authorization':'Bearer '+cfg.key},body:JSON.stringify({p:data||{}})});
   let j=null; try{ j=await r.json(); }catch(e){}
   if(!r.ok){ const msg=(j&&(j.message||j.hint||j.error))||('HTTP '+r.status); throw Object.assign(new Error(r.status===404?'No se encontró la función en Supabase. ¿Ejecutaste el archivo schema.sql?':msg),{code:'http'}); }
   if(!j||typeof j!=='object') throw Object.assign(new Error('Respuesta inválida de Supabase'),{code:'bad'});
-  if(!j.ok) throw Object.assign(new Error(j.error||'Error'),{code:j.code||'error'});
+  if(!j.ok) throw Object.assign(new Error(j.error||'Error'),{code:j.code||'error',pendiente:!!j.pendiente,codigo:j.codigo||''});
   return j.data;
 }
 const sb=(action,data)=>sbCall(sbCfg(),action,data);
-function sbErr(e){ console.error(e); if(e&&e.code==='perm'){ alert(e.message||'No tenés permiso para hacer eso.'); if(adminPin) sbLoad().catch(()=>{}); return; } if(e&&e.code==='pin'){ adminPin=null; alert('El PIN del dueño cambió. Volvé a ingresarlo.'); setKiosk(true); } else if(e&&e.code==='device'){ try{localStorage.removeItem('terrys-device');}catch(x){} showAuth('Este dispositivo fue dado de baja.'); } else $('sync').textContent='error al guardar'; }
+function sbErr(e){ console.error(e); if(e&&e.code==='perm'){ alert(e.message||'No tenés permiso para hacer eso.'); if(adminPin) sbLoad().catch(()=>{}); return; } if(e&&e.code==='pin'){ adminPin=null; alert('El PIN del dueño cambió. Volvé a ingresarlo.'); setKiosk(true); } else if(e&&e.code==='device'){ if(e.pendiente) showAuth('',e.codigo); else { try{localStorage.removeItem('terrys-device');}catch(x){} showAuth('Este dispositivo no tiene permiso (o lo dieron de baja). Pedilo de nuevo.'); } } else $('sync').textContent='error al guardar'; }
 const fotoUrl=id=>mode==='sb'?'':'/_blob/'+id;   // en modo Supabase la foto se pide aparte (cargarFotos)
 function fotoOpen(id,src){ const ov=$('fotoBig'); ov.querySelector('img').src=src||fotoUrl(id); ov.classList.add('on'); }
 const fotoCache={};
@@ -782,26 +784,36 @@ async function kioskRefresh(){
   }catch(e){ console.error(e); if(e.code==='device'){ sbErr(e); return; } $('sync').textContent='sin conexión'; const st=$('kGrid'); if(st&&!st.children.length) st.innerHTML=`<p style="opacity:.7">Sin conexión con la base de datos: ${esc(e.message)}. Reintentando…</p>`; }
 }
 const padHtml=()=>`<div class="pad">${[1,2,3,4,5,6,7,8,9].map(n=>`<button data-n="${n}">${n}</button>`).join('')}<button class="txt" data-n="x">Cancelar</button><button data-n="0">0</button><button class="txt" data-n="del">Borrar</button></div>`;
-function showAuth(msg){
-  $('kiosk').classList.remove('on'); $('lock').classList.add('on');
-  $('lockBox').innerHTML=`<h2>Dispositivo no autorizado</h2><div class="sub">Para usar esta página en este dispositivo hace falta el PIN del dueño</div>
+// Dispositivo nuevo: genera su clave, pide permiso y espera a que lo acepten en el admin
+// (Personal → Ajustes → Dispositivos), mostrando el código que tiene que coincidir.
+let authPoll=null;
+function nuevaClave(){ if(window.crypto&&crypto.randomUUID) return crypto.randomUUID(); const b=crypto.getRandomValues(new Uint8Array(16)); b[6]=(b[6]&15)|64; b[8]=(b[8]&63)|128; const h=[...b].map(x=>x.toString(16).padStart(2,'0')).join(''); return `${h.slice(0,8)}-${h.slice(8,12)}-${h.slice(12,16)}-${h.slice(16,20)}-${h.slice(20)}`; }
+function showAuth(msg,codigo){
+  $('kiosk').classList.remove('on'); $('lock').classList.add('on'); clearInterval(authPoll);
+  if(codigo){
+    $('lockBox').innerHTML=`<h2>Esperando permiso</h2><div class="sub">Aceptá este dispositivo en el admin: <b>Personal → Ajustes → Dispositivos</b>. Tiene que coincidir este código:</div>
+      <div style="font-family:var(--display);font-size:64px;letter-spacing:.18em;text-align:center;margin:14px 0">${esc(codigo)}</div>
+      <div class="k-err" id="lockErr" style="color:var(--muted)">Se abre solo apenas lo acepten.</div>
+      <div class="lock-links"><a href="${ADMIN_URL}" target="_blank" rel="noopener">Abrir el admin</a> · <button type="button" id="authOtro">Empezar de nuevo</button></div>
+      <div class="sesion" style="color:var(--muted)">versión ${APP_VERSION}</div>`;
+    $('authOtro').onclick=()=>{ if(confirm('¿Pedir permiso de nuevo con otro código?')){ try{localStorage.removeItem('terrys-device');}catch(x){} clearInterval(authPoll); showAuth(); } };
+    authPoll=setInterval(async()=>{ try{ const d=await sb('pedirDisp',{token:devToken()}); if(d.estado==='aceptado'){ clearInterval(authPoll); hideLock(); setKiosk(true); } }catch(e){} },5000);
+    return;
+  }
+  $('lockBox').innerHTML=`<h2>Dispositivo nuevo</h2><div class="sub">Para fichar desde este dispositivo hay que aceptarlo en el admin (admin.terrysburgers.com → Personal)</div>
     <form class="auth-f" id="authForm"><label>Nombre del dispositivo</label><input type="text" id="authNombre" placeholder="iPad del local, celular de Juan…" maxlength="60" autocomplete="off">
-    <label>PIN del dueño</label><input type="password" class="pin" id="authPin" inputmode="numeric" autocomplete="off" maxlength="8">
-    <button class="btn primary" type="submit" style="padding:12px;font-size:16px">Autorizar este dispositivo</button></form>
+    <button class="btn primary" type="submit" style="padding:12px;font-size:16px">Pedir permiso</button></form>
     <div class="k-err" id="lockErr">${esc(msg||'')}</div>
-    <div class="sesion" style="color:var(--muted)">versión ${APP_VERSION}</div>
-    <div class="lock-links">${sbCfg()&&sbCfg().fija?'':'<button type="button" id="lockOff">Cambiar conexión</button>'}</div>`;
-  const off=$('lockOff'); if(off) off.onclick=()=>{ if(confirm('¿Desconectar esta página de Supabase?')){ try{localStorage.removeItem('terrys-sb');}catch(e){} location.reload(); } };
+    <div class="sesion" style="color:var(--muted)">versión ${APP_VERSION}</div>`;
   $('authForm').onsubmit=async e=>{
-    e.preventDefault(); const pin=$('authPin').value.trim(), nombre=$('authNombre').value.trim();
-    if(!pin){ $('lockErr').textContent='Ingresá el PIN'; return; }
-    $('lockErr').textContent='Verificando…';
-    try{ const d=await sb('authDevice',{pin,nombre:nombre||'Sin nombre'}); try{ localStorage.setItem('terrys-device',d.token); }catch(x){} hideLock(); setKiosk(true); }
-    catch(err){ $('lockErr').textContent=err.code==='pin'?'PIN incorrecto':('No se pudo conectar: '+err.message); $('authPin').value=''; }
+    e.preventDefault(); const nombre=$('authNombre').value.trim();
+    if(!nombre){ $('lockErr').textContent='Poné un nombre para reconocerlo en el admin'; return; }
+    $('lockErr').textContent='Enviando…';
+    let t=devToken(); if(!t){ t=nuevaClave(); try{ localStorage.setItem('terrys-device',t); }catch(x){} }
+    try{ const d=await sb('pedirDisp',{token:t,nombre,agente:navigator.userAgent.slice(0,120)}); if(d.estado==='aceptado'){ hideLock(); setKiosk(true); } else showAuth('',d.codigo); }
+    catch(err){ $('lockErr').textContent='No se pudo conectar: '+err.message; }
   };
-  setTimeout(()=>$('authNombre').focus(),50);
 }
-function showLock(msg){ showAuth(msg); }
 function hideLock(){ $('lock').classList.remove('on'); }
 /* ---- registro de cambios (Ajustes) ---- */
 function logTexto(r){
@@ -1310,7 +1322,7 @@ function setKiosk(on){
   if(on){ kSel=null; kStep=null; $('kModal').classList.remove('on'); renderKiosk(); }
 }
 $('btnKiosk').onclick=()=>setKiosk(true);
-$('kExit').onclick=()=>{ kStep='admin'; kPin=''; kSel=null; renderKModal(); };
+$('kExit').onclick=()=>{ location.href=ADMIN_URL; };
 function tickClock(){const d=new Date();$('kClock').textContent=`${pad(d.getHours())}:${pad(d.getMinutes())}`;$('kDate').textContent=`${DOW[(d.getDay()+6)%7]} ${d.getDate()} de ${MESES[d.getMonth()]}`;const s=turnoActual();$('kTurno').textContent=`Turno ${config.turnos[s].nombre.toLowerCase()} · ${config.turnos[s].ini}–${config.turnos[s].fin}${esFestivo(iso(d))?' · festivo':''}`;}
 setInterval(tickClock,10000);
 function renderKiosk(){
